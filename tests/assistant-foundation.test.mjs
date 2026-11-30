@@ -159,6 +159,11 @@ const syntheticProcessEvent = async () => {
   return event;
 };
 
+test('ordinary inbox host authorization cannot open the reserved PAN recipient', () => {
+  const binding = {scope:{tenantId:'tenant-a',principalDigest:'a'.repeat(64),privacyEpoch:1},sourceId:'pan548.signed-native-context-outbox/v1',sourceEpoch:'b'.repeat(64),streamId:'ks321-local-preview',producer:{id:'pan697.ks321.local-preview',version:'1.0.0',artifactDigest:'sha256:'+'c'.repeat(64)}};
+  assert.throws(()=>new InMemoryEvidenceStore({agentProcess:{stateRoot:'not-an-absolute-root',binding,maxEvents:1,authorizeRead:()=>true}}),/PROCESS_RESERVED_RECIPIENT_DENIED/);
+});
+
 test('KS321 registers only the concrete Preview/Display observation at the real envelope validator', async () => {
   const event = await syntheticProcessEvent();
   assert.doesNotThrow(() => assertEventEnvelope(event));

@@ -119,6 +119,10 @@ function processMetrics(binding, events, requiredThroughSequence) {
 
 // Internal backing factory: validation stays owned by core-contracts.mjs.
 export function createAgentProcessEvidenceBackingV1(options, assertEnvelope, eventType) {
+  return createBacking(options, assertEnvelope, eventType, false);
+}
+
+function createBacking(options, assertEnvelope, eventType, paired) {
   const readOnly = Object.hasOwn(options ?? {}, 'readOnly');
   exact(options, ['stateRoot', 'binding', 'authorizeRead', 'maxEvents', ...(readOnly ? ['readOnly'] : [])]);
   if (readOnly && options.readOnly !== true) fail('PROCESS_CONFIG_DENIED');
@@ -126,6 +130,7 @@ export function createAgentProcessEvidenceBackingV1(options, assertEnvelope, eve
   exact(options.binding.scope, ['tenantId', 'principalDigest', 'privacyEpoch']);
   exact(options.binding.producer, ['id', 'version', 'artifactDigest']);
   const { scope, producer } = options.binding;
+  if ((producer.id === 'pan697.ks321.local-preview') !== paired) fail('PROCESS_RESERVED_RECIPIENT_DENIED');
   if (!id(scope.tenantId) || !hex(scope.principalDigest) || !Number.isSafeInteger(scope.privacyEpoch) || scope.privacyEpoch < 1
     || options.binding.sourceId !== 'pan548.signed-native-context-outbox/v1' || !hex(options.binding.sourceEpoch)
     || !id(options.binding.streamId) || !id(producer.id) || typeof producer.version !== 'string'
@@ -243,4 +248,35 @@ export function createAgentProcessEvidenceBackingV1(options, assertEnvelope, eve
       return result;
     },
     close() { if (!closed) { db.close(); closed = true; } } });
+}
+
+// This optional in-process recipient exists only in the paired installation.
+// Ordinary hosts never load the peer, and cannot supply an authorization callback.
+const recipient = Object.freeze({});
+export const isKs321LocalRecipient = candidate => candidate === recipient;
+export async function loadKs321LocalRecipient() {
+  const { redeemKs321LocalRead } = await import('#pan-ks321-owner');
+  const core = await import('./core-contracts.mjs');
+  return function receive(permit) {
+    const { root, operation, current } = redeemKs321LocalRead(permit, recipient);
+    const event = current();
+    core.assertEventEnvelope(event);
+    const bytes = Buffer.from(canonicalJson(event));
+    const { scope, source } = event.payload;
+    const binding = {scope, sourceId:source.sourceId, sourceEpoch:source.sourceEpoch,
+      streamId:event.streamId, producer:event.version.producer};
+    const same = () => bytes.equals(Buffer.from(canonicalJson(current())));
+    const store = createBacking({stateRoot:root,binding,maxEvents:1,authorizeRead:same,
+      ...(operation === 'read' ? {readOnly:true} : {})}, core.assertEventEnvelope, core.AGENT_PROCESS_EVENT_TYPE, true);
+    try {
+      if (operation === 'import') {
+        const ack = store.importBytes(bytes);
+        if (!same()) fail('PROCESS_CURRENT_SCOPE_DENIED');
+        return {status:ack.status,count:ack.count};
+      }
+      const rows = store.durableEvents();
+      if (rows.length !== 1 || !bytes.equals(Buffer.from(canonicalJson(rows[0]))) || !same()) fail('PROCESS_SOURCE_SCOPE_DENIED');
+      return rows[0];
+    } finally { store.close(); }
+  };
 }
