@@ -752,6 +752,7 @@
     "services/bi-control/query-packs/db-analyzer/v1/postgresql/structure-relations.sql": "0a514dc03dcbb4666a1fb10155ee4f4ad1f179b3b1c3f1ac5b9ec46cac146e6f",
     "services/bi-control/query-packs/db-analyzer/v1/postgresql/structure-schemas.sql": "6ac08a3d5a5ce2be9b3434007b3b1d588ce199ead888ece77abd9a9333bcae14",
     "services/bi-control/src/assistant-foundation/agent-process-inbox-v1.mjs": "ff5893fb10e03b9861bb8abc8c542da11bb0a92be7716074da7d66e7c9974de3",
+    "services/bi-control/src/assistant-foundation/agent-process-inbox-v2.mjs": "7c9f7c7069ac2e0e22b14984ef251fb2bd2b4f5364315454e98fe0305bc6913b",
     "services/bi-control/src/assistant-foundation/capability-registry.mjs": "212d01aedb8bcbe74a38d52e251cdf68ed3b1eac56082d665e8db80dfef0495c",
     "services/bi-control/src/assistant-foundation/core-contracts.mjs": "79b1bceda8b5c550a15342872cc8fac05fe10cbd6917367a1bca3d11a1d15d68",
     "services/bi-control/src/assistant-foundation/execution-control.mjs": "2af9f75932f498d5c51744205e674d9db628924641b9248db237127f407ff50a",
