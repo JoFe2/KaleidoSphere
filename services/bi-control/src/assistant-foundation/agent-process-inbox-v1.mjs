@@ -241,29 +241,7 @@ function createBacking(options, assertEnvelope, eventType, paired) {
       return { status: 'IMPORTED', persisted: true, event, count: count + 1, rawSha256: hash(raw) };
     }); // No acknowledgement can escape before SQLite COMMIT has succeeded.
   };
-  // Available only inside a sealed one-slot paired reader; never on the public store.
-  const singleMetrics = readOnly && paired && maxEvents === 1 ? (eventId, expected) => {
-    const read = () => {
-      current();
-      // Regular one-slot read requires exactly one row. Check the sequence index
-      // for an extra slot without decoding or returning any other row's bytes.
-      const row = db.prepare(`SELECT bytes,raw_sha256 FROM process_inbox_events
-        WHERE seq=1 AND event_id=? AND NOT EXISTS (SELECT 1 FROM process_inbox_events WHERE seq>1)`).get(eventId);
-      if (!row || !expected.equals(row.bytes) || hash(row.bytes) !== row.raw_sha256) fail('PROCESS_SOURCE_SCOPE_DENIED');
-      const { event } = decode(row.bytes);
-      if (event.seq !== 1 || event.eventId !== eventId) fail('PROCESS_STORED_EVIDENCE_DENIED');
-      current();
-      return event;
-    };
-    const facts = processMetrics(binding, [read()], 1);
-    const {status,value,unit,reason} = facts.actionDurations.values[0];
-    const result = {schemaVersion:'ks321.single-preview-metrics/v2',eventId,
-      confirmedResults:facts.confirmedResults.value,unknownOutcomes:facts.unknownOutcomes.value,
-      duration:{status,value,unit,reason}};
-    read(); // Revalidate the very same stored bytes and live authority before return.
-    return result;
-  } : undefined;
-  return Object.freeze({ importBytes, durableEvents: events, ...(singleMetrics ? {singleMetrics} : {}),
+  return Object.freeze({ importBytes, durableEvents: events,
     processMetrics(requiredThroughSequence) {
       const result = processMetrics(binding, events(), requiredThroughSequence);
       current(); // Recheck current permission before returning; never a metrics cache.
@@ -278,13 +256,6 @@ const recipient = Object.freeze({});
 export const isKs321LocalRecipient = candidate => candidate === recipient;
 export async function loadKs321LocalRecipient() {
   const { redeemKs321LocalRead } = await import('#pan-ks321-owner');
-  return receiver(redeemKs321LocalRead, false);
-}
-export async function loadKs321LocalRecipientV2() {
-  const { redeemKs321LocalReadV2 } = await import('#pan-ks321-owner-v2');
-  return receiver(redeemKs321LocalReadV2, true);
-}
-async function receiver(redeemKs321LocalRead, metricsEnabled) {
   const core = await import('./core-contracts.mjs');
   return function receive(permit) {
     const { root, operation, current } = redeemKs321LocalRead(permit, recipient);
@@ -295,12 +266,9 @@ async function receiver(redeemKs321LocalRead, metricsEnabled) {
     const binding = {scope, sourceId:source.sourceId, sourceEpoch:source.sourceEpoch,
       streamId:event.streamId, producer:event.version.producer};
     const same = () => bytes.equals(Buffer.from(canonicalJson(current())));
-    const metrics = metricsEnabled && operation === 'metrics';
-    if (!metrics && operation !== 'import' && operation !== 'read') fail('PROCESS_OPERATION_DENIED');
     const store = createBacking({stateRoot:root,binding,maxEvents:1,authorizeRead:same,
-      ...(operation !== 'import' ? {readOnly:true} : {})}, core.assertEventEnvelope, core.AGENT_PROCESS_EVENT_TYPE, true);
+      ...(operation === 'read' ? {readOnly:true} : {})}, core.assertEventEnvelope, core.AGENT_PROCESS_EVENT_TYPE, true);
     try {
-      if (metrics) return store.singleMetrics(event.eventId, bytes);
       if (operation === 'import') {
         const ack = store.importBytes(bytes);
         if (!same()) fail('PROCESS_CURRENT_SCOPE_DENIED');
