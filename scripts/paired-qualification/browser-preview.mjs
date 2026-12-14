@@ -10,12 +10,12 @@ export function certificates(root,keyPath,certPath){
  writeFileSync(ext,'basicConstraints=critical,CA:FALSE\nsubjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n');
  ssl(['x509','-req','-in',csr,'-CA',caPath,'-CAkey',caKey,'-set_serial','1','-days','1','-extfile',ext,'-out',certPath]);chmodSync(certPath,0o600);return caPath;
 }
-export async function browserView(t,root,origin,caPath){
+export async function browserView(life,root,origin,caPath){
  const {chromium}=await import(process.env.KS321_PLAYWRIGHT);
  const db=join(root,'.pki','nssdb');mkdirSync(db,{recursive:true});
  execFileSync(process.env.KS321_CERTUTIL,['-N','--empty-password','-d','sql:'+db]);
  execFileSync(process.env.KS321_CERTUTIL,['-A','-d','sql:'+db,'-n','owned test root','-t','C,,','-i',caPath]);
- const browser=await chromium.launch({executablePath:process.env.KS321_BROWSER,env:{...process.env,HOME:root}});t.after(()=>browser.close());
+ const browser=await chromium.launch({executablePath:process.env.KS321_BROWSER,env:{...process.env,HOME:root}});life.own('KS browser',()=>browser.close());
  return async session=>{const ctx=await browser.newContext();await ctx.addCookies([{name:'__Host-ks293-session',value:session.cookieHeader.split('=')[1],url:origin,secure:true,httpOnly:true,sameSite:'Strict'},{name:'__Host-ks293-csrf',value:session.csrf,url:origin,secure:true,sameSite:'Strict'}]);const p=await ctx.newPage();assert.equal((await p.goto(origin+'/t/tenant-a/process-view')).status(),200);
  await p.waitForFunction(()=>document.querySelector('#process-view')?.getAttribute('aria-busy')==='false');
  return async status=>{const res=p.waitForResponse(r=>r.url().endsWith('/api/process-view'));await p.getByRole('button').click();assert.equal((await res).status(),status);await p.waitForFunction(()=>document.querySelector('#process-view').getAttribute('aria-busy')==='false');
