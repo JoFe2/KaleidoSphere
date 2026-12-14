@@ -331,6 +331,7 @@ test('KS321 paired preview workflow and qualification sources are registered sep
     '.github/workflows/ks321-paired-preview.yml',
     'docs/architecture/ks321-paired-protected-preview.md',
     'scripts/paired-qualification/browser-preview.mjs',
+    'scripts/paired-qualification/case-lifetime.mjs',
     'scripts/paired-qualification/install-pan-release.sh',
     'scripts/paired-qualification/ks321-original-tab.mjs',
     'scripts/paired-qualification/ks321-process-tab.mjs',
