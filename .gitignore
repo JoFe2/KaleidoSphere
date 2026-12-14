@@ -30,3 +30,7 @@ dist/
 # build artifact, never source.
 __pycache__/
 *.pyc
+
+# Optional, locally built installation of the pinned KS321 release.
+/dependencies/pan-ks321-33d1ff8afbbfa91565e1cb237c072277f343a55e/
+/dependencies/.ks321-stage.*/

@@ -325,6 +325,27 @@ const parentIntegrationAuditPath =
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
+test('KS321 paired preview workflow and qualification sources are registered separately from required CI', async () => {
+  const {files} = JSON.parse(await readFile('SOURCE-MAP.json', 'utf8'));
+  for (const path of [
+    '.github/workflows/ks321-paired-preview.yml',
+    'docs/architecture/ks321-paired-protected-preview.md',
+    'scripts/paired-qualification/browser-preview.mjs',
+    'scripts/paired-qualification/case-lifetime.mjs',
+    'scripts/paired-qualification/install-pan-release.sh',
+    'scripts/paired-qualification/ks321-original-tab.mjs',
+    'scripts/paired-qualification/ks321-process-tab.mjs',
+    'scripts/paired-qualification/ks321-protected-preview.mjs',
+    'scripts/paired-qualification/test-release.sh',
+    'services/bi-agent/src/process-view-page.mjs',
+    'services/bi-control/src/hosting/paired-preview-ingress.mjs',
+    'services/bi-control/src/hosting/paired-preview.mjs',
+  ]) {
+    assert.match(files[path] ?? '', /^[a-f0-9]{64}$/, path);
+    assert.equal(sha256(await readFile(path)), files[path], path);
+  }
+});
+
 test('tracked source and derived Oracle bytes match the content-addressed source map', async () => {
   const sourceMap = JSON.parse(await readFile('SOURCE-MAP.json', 'utf8'));
   assert.equal(sourceMap.sourceCommit, 'cee9fd5835ac3527af54b5974b5d53414eac88d8');
