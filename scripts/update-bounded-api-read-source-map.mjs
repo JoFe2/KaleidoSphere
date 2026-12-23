@@ -6,6 +6,7 @@ const authored = [
   "services/bi-control/src/db-analyzer/workflow.mjs",
   "services/bi-control/src/db-analyzer/bounded-api-read-workflow.mjs",
   "tests/bounded-api-read-product.test.mjs",
+  "tests/bounded-api-read-odata.test.mjs",
   "tests/bounded-api-read-ci-binding.test.mjs",
   "tests/canonical-test-topology.test.mjs",
   "tests/source-map.test.mjs",

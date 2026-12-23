@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { accessSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 
@@ -162,6 +162,176 @@ const syntheticProcessEvent = async () => {
 test('ordinary inbox host authorization cannot open the reserved PAN recipient', () => {
   const binding = {scope:{tenantId:'tenant-a',principalDigest:'a'.repeat(64),privacyEpoch:1},sourceId:'pan548.signed-native-context-outbox/v1',sourceEpoch:'b'.repeat(64),streamId:'ks321-local-preview',producer:{id:'pan697.ks321.local-preview',version:'1.0.0',artifactDigest:'sha256:'+'c'.repeat(64)}};
   assert.throws(()=>new InMemoryEvidenceStore({agentProcess:{stateRoot:'not-an-absolute-root',binding,maxEvents:1,authorizeRead:()=>true}}),/PROCESS_RESERVED_RECIPIENT_DENIED/);
+});
+
+test('KS321 M1-3 local recipient loads only from the pinned PAN owner and denies forged permits', async t => {
+  const repo = resolve(new URL('..', import.meta.url).pathname);
+  const pinned = ['native-context-projection-v1.mjs', 'native-context-projection-v2.mjs'].map(
+    name => join(repo, 'dependencies/pan-ks321-33d1ff8afbbfa91565e1cb237c072277f343a55e/src/pan548', name));
+  const pinnedPresent = pinned.every(file => { try { accessSync(file); return true; } catch { return false; } });
+  for (const path of ['../services/bi-control/src/assistant-foundation/agent-process-inbox-v1.mjs',
+    '../services/bi-control/src/assistant-foundation/agent-process-inbox-v2.mjs']) {
+    const recipientModule = await import(path);
+    assert.equal(recipientModule.isKs321LocalRecipient({}), false);
+    assert.equal(recipientModule.isKs321LocalRecipient(null), false);
+    assert.equal(recipientModule.isKs321LocalRecipient(Object.freeze({})), false);
+    const loaders = [recipientModule.loadKs321LocalRecipient, ...(recipientModule.loadKs321LocalRecipientV2 ? [recipientModule.loadKs321LocalRecipientV2] : [])];
+    for (const load of loaders) {
+      if (!pinnedPresent) {
+        // No pinned install (no network): explicit denial, never a fallback.
+        await assert.rejects(load(), error => error.code === 'PROCESS_KS321_OWNER_UNAVAILABLE');
+        continue;
+      }
+      const receive = await load();
+      assert.equal(typeof receive, 'function');
+      // A permit not issued by the pinned PAN projection (WeakMap-bound to
+      // the sealed recipient) is denied in KS vocabulary, never admitted.
+      for (const forged of [{}, Object.freeze({}), null, 'permit']) {
+        assert.throws(() => receive(forged), error => error.code === 'PROCESS_KS321_PERMIT_DENIED');
+      }
+    }
+  }
+  // Without the (gitignored, network-installed) pin the absent branch above
+  // has already proven explicit denial for every loader; the present-owner
+  // forged-permit branch only runs when the pin is actually installed.
+  if (!pinnedPresent) t.skip('pinned PAN 33d1ff8afbbfa91565e1cb237c072277f343a55e not installed');
+});
+
+test('KS321 M1-3 loaders load only the pair-lock-pinned embedded recipient instance, never a local copy or # specifier', async () => {
+  const repo = resolve(new URL('..', import.meta.url).pathname);
+  const manifest = JSON.parse(await readFile(new URL('../services/bi-control/package.json', import.meta.url), 'utf8'));
+  // "imports" targets cannot escape the services/bi-control package root, so
+  // no #pan-ks321-owner mapping is kept. Permit sealing is instance-bound:
+  // the loaders must import the exact embedded recipient module the pinned
+  // PAN projection imports, hash-verified against its pair-lock, because a
+  // KS-local duplicate instance can never redeem a PAN-sealed permit.
+  assert.equal(manifest.imports, undefined);
+  const pin = 'dependencies/pan-ks321-33d1ff8afbbfa91565e1cb237c072277f343a55e/dependencies/';
+  const v1 = await readFile(join(repo, 'services/bi-control/src/assistant-foundation/agent-process-inbox-v1.mjs'), 'utf8');
+  const v2 = await readFile(join(repo, 'services/bi-control/src/assistant-foundation/agent-process-inbox-v2.mjs'), 'utf8');
+  assert.ok(v1.includes(`../../../../${pin}ks321-local-recipient-v1/assistant-foundation/agent-process-inbox-v1.mjs`));
+  assert.ok(v1.includes(`../../../../${pin}ks321-local-recipient-v1/pair-lock.json`));
+  assert.ok(v2.includes(`../../../../${pin}ks321-local-recipient-v1/assistant-foundation/agent-process-inbox-v1.mjs`));
+  assert.ok(v2.includes(`../../../../${pin}ks321-local-recipient-v2/assistant-foundation/agent-process-inbox-v2.mjs`));
+  assert.ok(v2.includes(`../../../../${pin}ks321-local-recipient-v2/pair-lock.json`));
+  for (const source of [v1, v2]) {
+    assert.ok(source.includes('hash(bytes) !== lock.files[lockKey]'), 'pair-lock hash pin must gate loading');
+    assert.equal(source.includes('#pan-ks321-owner'), false);
+    assert.equal(source.includes('native-context-projection'), false, 'loaders must not redeem against a separate projection instance');
+    assert.equal(source.includes('PANSPHAIRA'), false);
+  }
+});
+
+test('KS321 M1-3 KS loaders share the pinned embedded recipient instance, not a KS-local duplicate', async t => {
+  const repo = resolve(new URL('..', import.meta.url).pathname);
+  const pin = join(repo, 'dependencies/pan-ks321-33d1ff8afbbfa91565e1cb237c072277f343a55e/dependencies');
+  // Pin-only: without the installed pin there is no embedded instance to
+  // compare; skip cleanly instead of failing on a missing gitignored path.
+  if (!['v1', 'v2'].every(version => { try { accessSync(join(pin, `ks321-local-recipient-${version}/pair-lock.json`)); return true; } catch { return false; } })) {
+    t.skip('pinned PAN 33d1ff8afbbfa91565e1cb237c072277f343a55e not installed');
+    return;
+  }
+  const { createHash } = await import('node:crypto');
+  const { readFileSync } = await import('node:fs');
+  for (const [version, file, loadName] of [
+    ['v1', 'ks321-local-recipient-v1/assistant-foundation/agent-process-inbox-v1.mjs', 'loadKs321LocalRecipient'],
+    ['v2', 'ks321-local-recipient-v2/assistant-foundation/agent-process-inbox-v2.mjs', 'loadKs321LocalRecipientV2'],
+  ]) {
+    const dir = join(pin, `ks321-local-recipient-${version}`);
+    const lock = JSON.parse(readFileSync(join(dir, 'pair-lock.json'), 'utf8'));
+    const bytes = readFileSync(join(pin, file));
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), lock.files[`dependencies/${file}`], `${version} embedded recipient must match its pair-lock`);
+    // The PAN projection imports this exact URL; KS must load the same one.
+    const embedded = await import(new URL(`file://${join(pin, file)}`));
+    const embeddedReceive = await embedded[loadName]();
+    assert.equal(typeof embeddedReceive, 'function');
+    assert.throws(() => embeddedReceive({}), /KS321_RECIPIENT_DENIED/);
+    const ksModule = await import(`../services/bi-control/src/assistant-foundation/agent-process-inbox-${version}.mjs`);
+    const ksReceive = await ksModule[loadName]();
+    assert.equal(typeof ksReceive, 'function');
+    // KS vocabulary on top of the shared instance: forged permits deny, never admit.
+    assert.throws(() => ksReceive({}), error => error.code === 'PROCESS_KS321_PERMIT_DENIED');
+    assert.throws(() => ksReceive(Object.freeze({})), error => error.code === 'PROCESS_KS321_PERMIT_DENIED');
+  }
+});
+
+test('KS321 M1-3 pinned projection files export the redeem functions and the receiver owner stays distinct', async t => {
+  const repo = resolve(new URL('..', import.meta.url).pathname);
+  const installer = await readFile(join(repo, 'scripts/paired-qualification/install-pan-release.sh'), 'utf8');
+  assert.ok(installer.includes('commit=33d1ff8afbbfa91565e1cb237c072277f343a55e'));
+  assert.ok(installer.includes('pan-ks321-$commit'));
+  // The receiver-owner file used by paired-preview / protected-preview is a
+  // different pinned file and must not be conflated with the redeem owners.
+  const base = join(repo, 'dependencies/pan-ks321-33d1ff8afbbfa91565e1cb237c072277f343a55e/src/pan548');
+  // Installer pin assertions above run without the pin; the export checks
+  // need the installed pin and skip cleanly when it is absent.
+  if (!['native-context-projection-v1.mjs', 'native-context-projection-v2.mjs', 'ks321-receiver-owner-v1.mjs']
+    .every(name => { try { accessSync(join(base, name)); return true; } catch { return false; } })) {
+    t.skip('pinned PAN 33d1ff8afbbfa91565e1cb237c072277f343a55e not installed');
+    return;
+  }
+  const receiverOwner = join(base, 'ks321-receiver-owner-v1.mjs');
+  for (const [name, redeem, opener] of [
+    ['native-context-projection-v1.mjs', 'redeemKs321LocalRead', 'openNativeKs321PreviewV1'],
+    ['native-context-projection-v2.mjs', 'redeemKs321LocalReadV2', 'openNativeKs321PreviewV2'],
+  ]) {
+    const owner = await import(new URL(`file://${join(base, name)}`));
+    assert.equal(typeof owner[redeem], 'function');
+    assert.equal(typeof owner[opener], 'function');
+    // The other version's redeem must not silently appear on this file.
+    assert.equal(typeof owner[redeem === 'redeemKs321LocalRead' ? 'redeemKs321LocalReadV2' : 'redeemKs321LocalRead'], 'undefined');
+  }
+  const receiver = await import(new URL(`file://${receiverOwner}`));
+  assert.equal(typeof receiver.createKs321ReceiverOwnerV1, 'function');
+  assert.equal(typeof receiver.confirmKs321SourceInvitationV1, 'function');
+  assert.equal(typeof receiver.redeemKs321LocalRead, 'undefined');
+});
+
+test('KS321 M1-3 install verifier denies a missing pinned owner and a wrong pin directory, without creating a substitute', async t => {
+  const repo = resolve(new URL('..', import.meta.url).pathname);
+  const verifier = join(repo, 'scripts/paired-qualification/verify-pan-ks321-install.mjs');
+  const run = args => spawnSync(process.execPath, [verifier, ...args], { encoding: 'utf8', timeout: 10000 });
+  // The installed pinned dependency verifies (staged form and landed form).
+  // Without the pin only the present/landed assertions skip; the empty-stage
+  // and wrong-name denials below run pin-free and are not weakened.
+  const installed = join(repo, 'dependencies/pan-ks321-33d1ff8afbbfa91565e1cb237c072277f343a55e');
+  const pinnedInstalled = (() => { try { accessSync(join(installed, 'src/pan548/native-context-projection-v1.mjs')); return true; } catch { return false; } })();
+  if (pinnedInstalled) {
+    const present = run([installed]);
+    assert.equal(present.status, 0, present.stderr);
+    assert.match(present.stdout, /Verified pinned KS321 owner files/);
+    const landed = run([installed, '33d1ff8afbbfa91565e1cb237c072277f343a55e']);
+    assert.equal(landed.status, 0, landed.stderr);
+  } else {
+    const absent = run([installed]);
+    assert.equal(absent.status, 1);
+    assert.match(absent.stderr, /PROCESS_KS321_OWNER_UNAVAILABLE/);
+  }
+  // An empty staging directory has no owner file either.
+  const stage = mkdtempSync(join(tmpdir(), 'ks321-verify-empty-'));
+  t.after(() => rmSync(stage, { recursive: true, force: true }));
+  const empty = run([stage]);
+  assert.equal(empty.status, 1);
+  assert.match(empty.stderr, /PROCESS_KS321_OWNER_UNAVAILABLE/);
+  // A commit argument pins the directory name; a staged name must not pass
+  // as the installed pin even before any file check.
+  const wrongName = run([stage, '33d1ff8afbbfa91565e1cb237c072277f343a55e']);
+  assert.equal(wrongName.status, 1);
+  assert.match(wrongName.stderr, /PROCESS_KS321_OWNER_UNAVAILABLE/);
+  // The installer must verify the staged extraction and the landed pin.
+  const installer = await readFile(join(repo, 'scripts/paired-qualification/install-pan-release.sh'), 'utf8');
+  assert.ok(installer.includes('verify-pan-ks321-install.mjs" "$stage/source"'));
+  assert.ok(installer.includes('verify-pan-ks321-install.mjs" "$target" "$commit"'));
+  // Pinned recipient loading is fail-closed in both versions: a missing or
+  // hash-mismatched pair-lock denies as PROCESS_KS321_OWNER_UNAVAILABLE, and
+  // raw owner errors from the pinned receive are mapped to KS denial codes
+  // (PROCESS_ codes from the pinned backing are preserved).
+  for (const name of ['agent-process-inbox-v1.mjs', 'agent-process-inbox-v2.mjs']) {
+    const source = await readFile(join(repo, 'services/bi-control/src/assistant-foundation', name), 'utf8');
+    assert.ok(source.includes("fail('PROCESS_KS321_OWNER_UNAVAILABLE')"), name);
+    assert.ok(source.includes("fail('PROCESS_KS321_PERMIT_DENIED')"), name);
+    assert.ok(source.includes('hash(bytes) !== lock.files[lockKey]'), name);
+  }
 });
 
 test('KS321 registers only the concrete Preview/Display observation at the real envelope validator', async () => {
@@ -781,3 +951,5 @@ test('KS324 SYNTHETIC existing agent/control HTTP path reads real inbox, rejects
 // KS324: canonical imported routes retain the frozen npm test command.
 import './ks324-local-bootstrap.test.mjs';
 import './ks324-read-only-owner.test.mjs';
+import './ks321-pinned-producer-entry.test.mjs';
+import './ks325-process-family-reuse.test.mjs';

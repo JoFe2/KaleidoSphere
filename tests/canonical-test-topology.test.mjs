@@ -115,6 +115,8 @@ const INTENTIONAL_C2_IMPORTED_PARENT = Object.freeze('tests/postgresql-c1-certif
 const INTENTIONAL_IMPORTED_ROUTES = Object.freeze([
   { parent: 'tests/assistant-foundation.test.mjs', suite: 'tests/ks324-local-bootstrap.test.mjs' },
   { parent: 'tests/assistant-foundation.test.mjs', suite: 'tests/ks324-read-only-owner.test.mjs' },
+  { parent: 'tests/assistant-foundation.test.mjs', suite: 'tests/ks321-pinned-producer-entry.test.mjs' },
+  { parent: 'tests/assistant-foundation.test.mjs', suite: 'tests/ks325-process-family-reuse.test.mjs' },
   { parent: INTENTIONAL_C2_IMPORTED_PARENT, suite: INTENTIONAL_C2_IMPORTED_SUITE },
   { parent: INTENTIONAL_IMPORTED_PARENT, suite: INTENTIONAL_IMPORTED_SUITE },
   { parent: 'tests/source-map.test.mjs', suite: 'tests/net-revenue-visual-v1.test.mjs' },
@@ -203,6 +205,7 @@ const INTENTIONAL_IMPORTED_ROUTES = Object.freeze([
   { parent: 'tests/source-map.test.mjs', suite: 'tests/relational-core-runtime-ci-binding.test.mjs' },
   // K07 actual local bounded HTTP; external AC4 is not qualified by this route.
   { parent: 'tests/source-map.test.mjs', suite: 'tests/bounded-api-read-product.test.mjs' },
+  { parent: 'tests/source-map.test.mjs', suite: 'tests/bounded-api-read-odata.test.mjs' },
   { parent: 'tests/source-map.test.mjs', suite: 'tests/bounded-api-read-ci-binding.test.mjs' },
   // K08 immutable O2C recipes use the same canonical parent exactly once.
   { parent: 'tests/source-map.test.mjs', suite: 'tests/o2c-investigation-profile-product.test.mjs' },

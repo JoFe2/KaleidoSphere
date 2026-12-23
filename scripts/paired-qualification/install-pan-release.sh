@@ -19,6 +19,10 @@ fi
 mkdir "$stage/source"
 tar -xzf "$stage/source.tar.gz" -C "$stage/source" --strip-components=1 --no-same-owner
 (cd "$stage/source" && npm ci --ignore-scripts --no-audit --no-fund && npm run build && node scripts/build-pan541-browser.mjs)
+# Refuse to land a provision that lacks the pinned KS321 owner exports:
+# tarball SHA + commit id above do not prove the owner file is present.
+node "$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd -P)/scripts/paired-qualification/verify-pan-ks321-install.mjs" "$stage/source"
 mv -nT -- "$stage/source" "$target"
 [ ! -e "$stage/source" ]
+node "$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd -P)/scripts/paired-qualification/verify-pan-ks321-install.mjs" "$target" "$commit"
 printf 'Installed PAN %s (%s)\n' "$tag" "$commit"

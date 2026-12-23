@@ -7,6 +7,7 @@ const family = [
   'services/bi-control/src/db-analyzer/bounded-api-read-workflow.mjs',
   'services/bi-control/src/db-analyzer/workflow.mjs',
   'tests/bounded-api-read-product.test.mjs',
+  'tests/bounded-api-read-odata.test.mjs',
   'tests/bounded-api-read-ci-binding.test.mjs',
   'scripts/update-bounded-api-read-source-map.mjs',
   'docs/evidence/bounded-api-read-local-v1.md',
@@ -20,12 +21,12 @@ test('K07 local HTTP scope is content-addressed, reached once and mandatory in C
   }
   const parent = await readFile('tests/source-map.test.mjs', 'utf8');
   const pkg = JSON.parse(await readFile('package.json', 'utf8'));
-  for (const suite of ['bounded-api-read-product.test.mjs', 'bounded-api-read-ci-binding.test.mjs']) {
+  for (const suite of ['bounded-api-read-product.test.mjs', 'bounded-api-read-odata.test.mjs', 'bounded-api-read-ci-binding.test.mjs']) {
     assert.equal(parent.split("import './" + suite + "';").length - 1, 1);
     assert.equal(pkg.scripts.test.split(/\s+/).includes('tests/' + suite), false);
   }
   const ci = await readFile('.github/workflows/ci.yml', 'utf8');
-  assert.match(ci, /node --test --test-concurrency=1 tests\/bounded-api-read-product\.test\.mjs tests\/bounded-api-read-ci-binding\.test\.mjs/);
+  assert.match(ci, /node --test --test-concurrency=1 tests\/bounded-api-read-product\.test\.mjs tests\/bounded-api-read-odata\.test\.mjs tests\/bounded-api-read-ci-binding\.test\.mjs/);
   const proof = JSON.parse(await readFile('verification/bounded-api-read-local-v1.json', 'utf8'));
   assert.equal(proof.actualRun.exit, 0);
   assert.equal(proof.actualRun.counts.fail, 0);
