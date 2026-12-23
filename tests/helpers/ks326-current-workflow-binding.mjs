@@ -12,7 +12,13 @@ export function originalCiWorkflow(workflow){
  const budget='    timeout-minutes: 30\n';
  assert.equal(workflow.split(budget).length-1,1,'exactly one approved whole-job runner budget');
  assert.equal(workflow.split('timeout-minutes:').length-1,1,'no duplicate/hidden timeout key');
- let original=workflow.replace(budget,'    timeout-minutes: 20\n').replace(pinned,'    runs-on: ubuntu-latest\n');
+ // KS289/K07 approved delta: the bounded-read CI step also runs the OData v4
+ // nextLink suite. Recovering the retained original removes exactly that one
+ // insertion; every other byte must still match the frozen digest below.
+ const k07Current='          node --test --test-concurrency=1 tests/bounded-api-read-product.test.mjs tests/bounded-api-read-odata.test.mjs tests/bounded-api-read-ci-binding.test.mjs\n';
+ const k07Original='          node --test --test-concurrency=1 tests/bounded-api-read-product.test.mjs tests/bounded-api-read-ci-binding.test.mjs\n';
+ assert.equal(workflow.split(k07Current).length-1,1,'exactly one approved K07 OData CI delta');
+ let original=workflow.replace(budget,'    timeout-minutes: 20\n').replace(pinned,'    runs-on: ubuntu-latest\n').replace(k07Current,k07Original);
  const diagnostics=[
   '          ks283_audit_since="$(date +%s)"\n',
   '          # Diagnostics cannot replace a failed gate or change its exit status.\n',

@@ -16,11 +16,16 @@ const integer = (value, min, max) => Number.isSafeInteger(value) && value >= min
 export function validateBoundedApiReadProfile(profile) {
   if (!object(profile) || profile.schemaVersion !== BOUNDED_API_READ_PROFILE_SCHEMA) fail('K07_PROFILE_DENIED');
   if (profile.mode !== 'LOCAL_SYNTHETIC_FIXTURE' || profile.source?.kind !== 'k07-owned-rest-fixture-v1') fail('K07_SOURCE_NOT_AUTHORIZED');
+  // Dialect is executor-owned: 'cursor' (default, existing closed shape) or
+  // 'odata-v4' (@odata.nextLink / @odata.count / $select). Any other value,
+  // or a dialect key on the cursor shape, expands the closed profile and is denied.
+  const dialect = profile.scope?.dialect ?? 'cursor';
   if (!keys(profile, ['schemaVersion', 'profileId', 'mode', 'source', 'scope', 'policy'])
     || typeof profile.profileId !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_-]{0,127}$/.test(profile.profileId)
     || !keys(profile.source, ['kind', 'origin', 'secretEnv'])
     || typeof profile.source.secretEnv !== 'string' || !/^KS289_LOCAL_FIXTURE_[A-F0-9]{16}$/.test(profile.source.secretEnv)
-    || !keys(profile.scope, ['endpoint', 'fields']) || profile.scope.endpoint !== ENDPOINT
+    || (dialect === 'odata-v4' ? !keys(profile.scope, ['endpoint', 'fields', 'dialect']) : !keys(profile.scope, ['endpoint', 'fields']))
+    || profile.scope.endpoint !== ENDPOINT
     || !Array.isArray(profile.scope.fields) || canonicalJson(profile.scope.fields) !== canonicalJson(FIELDS)) fail('K07_PROFILE_DENIED');
   let origin;
   try {origin = new URL(profile.source.origin);} catch {fail('K07_PROFILE_DENIED');}
@@ -85,6 +90,7 @@ export async function runBoundedApiReadProfile(rawProfile, {signal} = {}) {
   if (process.env[`${profile.source.secretEnv}_ORIGIN`] !== profile.source.origin) fail('K07_SOURCE_NOT_AUTHORIZED');
   const secret = process.env[profile.source.secretEnv];
   if (typeof secret !== 'string' || !/^[\x21-\x7e]{16,4096}$/.test(secret)) fail('K07_CREDENTIAL_UNAVAILABLE');
+  const dialect = profile.scope.dialect ?? 'cursor';
   const deadline = performance.now() + profile.policy.totalTimeoutMs;
   const seen = new Map();
   const nonNullFieldCounts = Object.fromEntries(FIELDS.map((field) => [field, 0]));
@@ -93,72 +99,157 @@ export async function runBoundedApiReadProfile(rawProfile, {signal} = {}) {
   let receivedObjects = 0;
   let snapshot = null;
   let totalCount = null;
-  let cursor = null;
-  const requestedCursors = new Set();
   let nextAllowedRequestAt = 0;
   const report = (state, reasonCode, terminalObserved = false) => ({
     schemaVersion: 'kaleidosphere.api/bounded-read-evidence/v1',
     state, complete: state === 'COMPLETE', reasonCode,
     proofClass: 'LOCAL_SYNTHETIC_FIXTURE_NOT_AUTHORIZED_VENDOR', actualVendorQualified: false,
-    scope: {endpoint: ENDPOINT, fields: [...FIELDS], profileSha256: hash(profile), method: 'GET'},
+    scope: {endpoint: ENDPOINT, fields: [...FIELDS], profileSha256: hash(profile), method: 'GET',
+      dialect, pagination: dialect === 'odata-v4' ? 'odata-nextlink' : 'cursor'},
     coverage: {pagesRead, receivedObjects, terminalObserved, declaredTotalCount: totalCount},
     facts: {objectCount: seen.size, duplicateCount, nonNullFieldCounts},
     snapshotSha256: snapshot === null ? null : hash(snapshot),
     sourceRowsExported: false, sourceCredentialsExported: false,
   });
-  while (pagesRead < profile.policy.maxPages) {
-    if (requestedCursors.has(cursor)) return report('INCOMPLETE', 'K07_PAGINATION_LOOP');
-    requestedCursors.add(cursor);
-    if (signal?.aborted) return report('INCOMPLETE', 'K07_CANCELLED');
+  // Returns 'object-limit' when a new unique object would exceed the bound;
+  // throws K07_DUPLICATE_CONFLICT / K07_RESPONSE_DENIED for bad rows.
+  const ingestRow = (row) => {
+    if (!keys(row, FIELDS) || typeof row.id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(row.id)
+      || !(row.category === null || typeof row.category === 'string' && row.category.length <= 128)
+      || !(row.quantity === null || Number.isSafeInteger(row.quantity))) fail('K07_RESPONSE_DENIED');
+    const digest = hash(row);
+    if (seen.has(row.id)) {
+      if (seen.get(row.id) !== digest) fail('K07_DUPLICATE_CONFLICT');
+      duplicateCount += 1;
+      return 'duplicate';
+    }
+    if (seen.size >= profile.policy.maxObjects) return 'object-limit';
+    seen.set(row.id, digest);
+    for (const field of FIELDS) if (row[field] !== null) nonNullFieldCounts[field] += 1;
+    return 'added';
+  };
+  const bindSnapshot = (pageSnapshot, pageTotal) => {
+    if (snapshot === null) {snapshot = pageSnapshot; totalCount = pageTotal;}
+    else if (snapshot !== pageSnapshot || totalCount !== pageTotal) fail('K07_SNAPSHOT_CHANGED');
+  };
+  const fetchPage = async (url) => {
+    if (signal?.aborted) return {aborted: true};
     while (performance.now() < nextAllowedRequestAt) {
       const waitMs = Math.ceil(nextAllowedRequestAt - performance.now());
-      if (waitMs >= deadline - performance.now()) return report('INCOMPLETE', 'K07_TIMEOUT');
+      if (waitMs >= deadline - performance.now()) return {incomplete: 'K07_TIMEOUT'};
       try {await delay(waitMs, undefined, {signal});}
-      catch {return report('INCOMPLETE', 'K07_CANCELLED');}
+      catch {return {incomplete: 'K07_CANCELLED'};}
     }
     const remainingMs = Math.floor(deadline - performance.now());
-    if (remainingMs <= 0) return report('INCOMPLETE', 'K07_TIMEOUT');
-    const url = new URL(ENDPOINT, profile.source.origin);
-    url.searchParams.set('fields', FIELDS.join(','));
-    if (cursor !== null) url.searchParams.set('cursor', cursor);
+    if (remainingMs <= 0) return {incomplete: 'K07_TIMEOUT'};
     let result;
     try {result = await requestPage({url, secret, expectedSnapshot: snapshot, maxBytes: profile.policy.maxPageBytes,
       timeoutMs: Math.min(profile.policy.requestTimeoutMs, remainingMs), signal});}
-    catch (error) {return report('INCOMPLETE', error.code ?? 'K07_NETWORK_ERROR');}
+    catch (error) {return {incomplete: error.code ?? 'K07_NETWORK_ERROR'};}
     nextAllowedRequestAt = performance.now() + profile.policy.minRequestIntervalMs;
-    if (integer(result.status, 300, 399)) return report('INCOMPLETE', 'K07_REDIRECT_DENIED');
+    if (integer(result.status, 300, 399)) return {incomplete: 'K07_REDIRECT_DENIED'};
     if (result.status === 412) fail('K07_SNAPSHOT_CHANGED');
-    if (result.status === 410) return report('INCOMPLETE', 'K07_CURSOR_EXPIRED');
-    if (result.status === 429) return report('INCOMPLETE', 'K07_RATE_LIMITED');
-    if (result.status !== 200) return report('INCOMPLETE', 'K07_HTTP_ERROR');
-    const page = result.page;
-    if (!keys(page, ['snapshot', 'totalCount', 'items', 'nextCursor']) || typeof page.snapshot !== 'string'
-      || !/^[a-zA-Z0-9_-]{1,128}$/.test(page.snapshot) || result.etag !== `"${page.snapshot}"`
-      || !integer(page.totalCount, 0, profile.policy.maxObjects) || !Array.isArray(page.items)
-      || !(page.nextCursor === null || typeof page.nextCursor === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(page.nextCursor))) fail('K07_RESPONSE_DENIED');
-    if (snapshot === null) {snapshot = page.snapshot; totalCount = page.totalCount;}
-    else if (snapshot !== page.snapshot || totalCount !== page.totalCount) fail('K07_SNAPSHOT_CHANGED');
-    pagesRead += 1;
-    receivedObjects += page.items.length;
-    for (const row of page.items) {
-      if (!keys(row, FIELDS) || typeof row.id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(row.id)
-        || !(row.category === null || typeof row.category === 'string' && row.category.length <= 128)
-        || !(row.quantity === null || Number.isSafeInteger(row.quantity))) fail('K07_RESPONSE_DENIED');
-      const digest = hash(row);
-      if (seen.has(row.id)) {
-        if (seen.get(row.id) !== digest) fail('K07_DUPLICATE_CONFLICT');
-        duplicateCount += 1;
-        continue;
+    if (result.status === 410) return {incomplete: 'K07_CURSOR_EXPIRED'};
+    if (result.status === 429) return {incomplete: 'K07_RATE_LIMITED'};
+    if (result.status !== 200) return {incomplete: 'K07_HTTP_ERROR'};
+    return {result};
+  };
+  if (dialect === 'odata-v4') return runOdataPages();
+  return runCursorPages();
+
+  async function runCursorPages() {
+    let cursor = null;
+    const requestedCursors = new Set();
+    while (pagesRead < profile.policy.maxPages) {
+      if (requestedCursors.has(cursor)) return report('INCOMPLETE', 'K07_PAGINATION_LOOP');
+      requestedCursors.add(cursor);
+      const url = new URL(ENDPOINT, profile.source.origin);
+      url.searchParams.set('fields', FIELDS.join(','));
+      if (cursor !== null) url.searchParams.set('cursor', cursor);
+      const fetched = await fetchPage(url);
+      if (fetched.aborted) return report('INCOMPLETE', 'K07_CANCELLED');
+      if (fetched.incomplete) return report('INCOMPLETE', fetched.incomplete);
+      const {page, etag} = fetched.result;
+      if (!keys(page, ['snapshot', 'totalCount', 'items', 'nextCursor']) || typeof page.snapshot !== 'string'
+        || !/^[a-zA-Z0-9_-]{1,128}$/.test(page.snapshot) || etag !== `"${page.snapshot}"`
+        || !integer(page.totalCount, 0, profile.policy.maxObjects) || !Array.isArray(page.items)
+        || !(page.nextCursor === null || typeof page.nextCursor === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(page.nextCursor))) fail('K07_RESPONSE_DENIED');
+      bindSnapshot(page.snapshot, page.totalCount);
+      pagesRead += 1;
+      receivedObjects += page.items.length;
+      for (const row of page.items) if (ingestRow(row) === 'object-limit') return report('INCOMPLETE', 'K07_OBJECT_LIMIT');
+      if (page.nextCursor === null) {
+        if (seen.size !== totalCount) return report('INCOMPLETE', 'K07_COUNT_MISMATCH', true);
+        return report('COMPLETE', null, true);
       }
-      if (seen.size >= profile.policy.maxObjects) return report('INCOMPLETE', 'K07_OBJECT_LIMIT');
-      seen.set(row.id, digest);
-      for (const field of FIELDS) if (row[field] !== null) nonNullFieldCounts[field] += 1;
+      cursor = page.nextCursor;
     }
-    if (page.nextCursor === null) {
-      if (seen.size !== totalCount) return report('INCOMPLETE', 'K07_COUNT_MISMATCH', true);
-      return report('COMPLETE', null, true);
-    }
-    cursor = page.nextCursor;
+    return report('INCOMPLETE', 'K07_PAGE_LIMIT');
   }
-  return report('INCOMPLETE', 'K07_PAGE_LIMIT');
+
+  // OData v4: executor builds only the first request ($select + $count=true).
+  // Every follow-up URL is a server-issued @odata.nextLink that must stay on
+  // the executor-owned origin/endpoint and carry only $select/$count/$skiptoken.
+  function validateNextLink(link) {
+    let next;
+    try {next = new URL(link, profile.source.origin);} catch {fail('K07_RESPONSE_DENIED');}
+    if (next.protocol !== 'http:' || next.origin !== profile.source.origin || next.username || next.password
+      || next.pathname !== ENDPOINT || next.hash) {
+      // A server-issued link leaving the executor-owned origin is an
+      // incomplete read, never a followable redirect (same class as HTTP 3xx).
+      if (next.protocol === 'http:' && next.origin !== profile.source.origin) return {incomplete: 'K07_REDIRECT_DENIED'};
+      fail('K07_RESPONSE_DENIED');
+    }
+    const seenParams = new Set();
+    for (const name of next.searchParams.keys()) {
+      if (!['$select', '$count', '$skiptoken'].includes(name) || seenParams.has(name)) fail('K07_RESPONSE_DENIED');
+      seenParams.add(name);
+    }
+    if (!next.searchParams.has('$skiptoken') || next.searchParams.get('$skiptoken') === '') fail('K07_RESPONSE_DENIED');
+    // $select and $count are mandatory on every follow-up, not optional: a
+    // nextLink omitting either would silently drop the closed field scope or
+    // the cardinality binding the executor issued on the first request.
+    if (next.searchParams.get('$select') !== FIELDS.join(',') || next.searchParams.get('$count') !== 'true') fail('K07_RESPONSE_DENIED');
+    return next;
+  }
+
+  async function runOdataPages() {
+    let url = new URL(ENDPOINT, profile.source.origin);
+    url.searchParams.set('$select', FIELDS.join(','));
+    url.searchParams.set('$count', 'true');
+    const requestedUrls = new Set();
+    // Canonical key: same endpoint+params in different order is the same page.
+    const urlKey = (u) => `${u.origin}${u.pathname}?${[...u.searchParams.entries()].sort().map(([k, v]) => `${k}=${v}`).join('&')}`;
+    while (pagesRead < profile.policy.maxPages) {
+      if (requestedUrls.has(urlKey(url))) return report('INCOMPLETE', 'K07_PAGINATION_LOOP');
+      requestedUrls.add(urlKey(url));
+      const fetched = await fetchPage(url);
+      if (fetched.aborted) return report('INCOMPLETE', 'K07_CANCELLED');
+      if (fetched.incomplete) return report('INCOMPLETE', fetched.incomplete);
+      const {page, etag} = fetched.result;
+      const pageKeys = Object.keys(page ?? {});
+      if (!object(page) || !['@odata.context', 'value', '@odata.count'].every((key) => pageKeys.includes(key))
+        || pageKeys.some((key) => !['@odata.context', 'value', '@odata.count', '@odata.nextLink'].includes(key))
+        || typeof page['@odata.context'] !== 'string' || page['@odata.context'].length > 512
+        || !page['@odata.context'].startsWith(`${profile.source.origin}/`)
+        || typeof etag !== 'string' || !/^"[a-zA-Z0-9_-]{1,128}"$/.test(etag)
+        || !integer(page['@odata.count'], 0, profile.policy.maxObjects) || !Array.isArray(page.value)
+        || (Object.hasOwn(page, '@odata.nextLink')
+          && !(typeof page['@odata.nextLink'] === 'string' && page['@odata.nextLink'].length >= 1 && page['@odata.nextLink'].length <= 2048))) {
+        fail('K07_RESPONSE_DENIED');
+      }
+      bindSnapshot(etag.slice(1, -1), page['@odata.count']);
+      pagesRead += 1;
+      receivedObjects += page.value.length;
+      for (const row of page.value) if (ingestRow(row) === 'object-limit') return report('INCOMPLETE', 'K07_OBJECT_LIMIT');
+      if (!Object.hasOwn(page, '@odata.nextLink')) {
+        if (seen.size !== totalCount) return report('INCOMPLETE', 'K07_COUNT_MISMATCH', true);
+        return report('COMPLETE', null, true);
+      }
+      const next = validateNextLink(page['@odata.nextLink']);
+      if (next.incomplete) return report('INCOMPLETE', next.incomplete);
+      url = next;
+    }
+    return report('INCOMPLETE', 'K07_PAGE_LIMIT');
+  }
 }

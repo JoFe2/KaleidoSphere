@@ -56,8 +56,13 @@ function snapshot(f, label) {
   const files = Object.fromEntries(readdirSync(f.stateRoot).sort().map(name => {
     const bytes = readFileSync(join(f.stateRoot, name)), stat = lstatSync(join(f.stateRoot, name));
     if (f.evidence) writeFileSync(join(f.evidence, `${label}-${name}`), bytes, { mode: 0o600 });
+    // ctimeMs is deliberately not recorded: it is inode metadata, not file
+    // content. A read-only WAL handle legitimately bumps it (SHM read marks /
+    // WAL coordination) while size, SHA-256, exact bytes, mode, mtime and SQL
+    // state stay unchanged; asserting ctime made live-WAL reads fail on
+    // metadata alone. Every content field below is still compared exactly.
     return [name, { size: bytes.length, sha256: sha256(bytes), bytes: bytes.toString('base64'),
-      mode: stat.mode, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs }];
+      mode: stat.mode, mtimeMs: stat.mtimeMs }];
   }));
   let sql = null;
   if (files[filename]) {

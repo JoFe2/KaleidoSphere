@@ -120,6 +120,7 @@ import './relational-core-product.test.mjs';
 import './relational-core-runtime-ci-binding.test.mjs';
 // K07 required local HTTP execution and explicit external target nonclaim, each once.
 import './bounded-api-read-product.test.mjs';
+import './bounded-api-read-odata.test.mjs';
 import './bounded-api-read-ci-binding.test.mjs';
 // K08 cold versioned O2C recipes reuse this immutable canonical root exactly once.
 import './o2c-investigation-profile-product.test.mjs';

@@ -226,7 +226,7 @@ jobs:
       - name: Execute required bounded local HTTP read and explicit real-target boundary
         run: |
           export TMPDIR="$RUNNER_TEMP"
-          node --test --test-concurrency=1 tests/bounded-api-read-product.test.mjs tests/bounded-api-read-ci-binding.test.mjs
+          node --test --test-concurrency=1 tests/bounded-api-read-product.test.mjs tests/bounded-api-read-odata.test.mjs tests/bounded-api-read-ci-binding.test.mjs
       - name: Prepare required exact PAN549 and unchanged K05 browser composition
         run: |
           export TMPDIR="$RUNNER_TEMP"
