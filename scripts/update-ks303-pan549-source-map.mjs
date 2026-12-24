@@ -44,6 +44,9 @@ names.push(...['binding-v3.json','ui-attribution-v3.json','candidate-workspace-i
  'dependencies/ks303-owned-browser-build/pan-esbuild-integrity-v3.json','scripts/isolate-ks303-owned-browser-scope.mjs');
 names.push(...['binding-v4.json','ui-attribution-v4.json','merged-workspace-input-byte-closure-v4.json','workspace-byte-closure-v256.json'].map(p=>candidateBase+p),
  'dependencies/ks303-owned-browser-build/pan-esbuild-integrity-v4.json');
+names.push(candidateBase+'workspace-byte-closure-v257.json',candidateBase+'owned-browser/read-companion-v257.js',
+ 'dependencies/ks303-owned-browser-build/compiler-integrity-v2.json',
+ 'dependencies/ks303-owned-browser-build/THIRD-PARTY-LICENSES-v2.txt');
 const protectedFiles=['package.json','README.md','contracts/dependencies/pan541-browser-shell-v1/binding.json','contracts/dependencies/pan520-stock-source-v1.json','services/bi-control/src/business-bi/pan520-stock-consumer.mjs'];
 const map=JSON.parse(await readFile('SOURCE-MAP.json','utf8'));
 for(const path of protectedFiles)assert.equal(sha(await readFile(path)),map.files[path],'KS303_PROTECTED_PREDECESSOR_CHANGED: '+path);
