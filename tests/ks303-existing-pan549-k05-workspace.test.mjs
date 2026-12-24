@@ -12,6 +12,42 @@ const sha=raw=>createHash('sha256').update(raw).digest('hex');
 const selector={schemaVersion:'pansphaira.workspace-analysis/read/v1',objectId:'analysis:common-trade-01:stock',expectedNativeRevision:null,expectedResultRevision:null,asOf:'2026-06-30T23:59:59+02:00'};
 const load=(root,path)=>import(pathToFileURL(join(root,path)).href);
 
+test('KS303 compiler successor retains the exact scoped browser and all PAN inputs',()=>{
+ const base='contracts/dependencies/pan549-stock-workspace-v1/';
+ const compiler='dependencies/ks303-owned-browser-build/';
+ const previous=JSON.parse(readFileSync(base+'workspace-byte-closure-v256.json'));
+ const current=JSON.parse(readFileSync(base+'workspace-byte-closure-v257.json'));
+ const audit=JSON.parse(readFileSync(compiler+'compiler-integrity-v2.json'));
+ const lock=JSON.parse(readFileSync(compiler+'package-lock.json'));
+ assert.equal(current.PANCommit,previous.PANCommit);
+ assert.equal(current.PANTree,previous.PANTree);
+ assert.deepEqual(current.PANBytePins,previous.PANBytePins);
+ assert.deepEqual(current.ownedBuildClosure.ownLexicalScopeIsolation,previous.ownedBuildClosure.ownLexicalScopeIsolation);
+ const script=readFileSync(current.ownedKSBrowserScriptPath);
+ assert.deepEqual(script,readFileSync(previous.ownedKSBrowserScriptPath));
+ assert.equal(current.publishedScriptByteBound,131072);
+ assert.equal(current.currentComposedScriptBytes,current.PANBytePins[current.existingAssetPaths.script].bytes+script.length);
+ assert.ok(current.currentComposedScriptBytes<=current.publishedScriptByteBound);
+ for(const [path,pin] of Object.entries(previous.ownedKSAdditionPins)){
+  if(path!==compiler+'package.json'&&path!==compiler+'package-lock.json')assert.deepEqual(current.ownedKSAdditionPins[path],pin,path);
+ }
+ for(const [path,pin] of Object.entries(current.ownedKSAdditionPins)){
+  const bytes=readFileSync(path);
+  assert.deepEqual(pin,{sha256:sha(bytes),bytes:bytes.length},path);
+ }
+ for(const [path,key] of [['package.json','packageSHA256'],['package-lock.json','packageLockSHA256'],['THIRD-PARTY-LICENSES-v2.txt','noticeSHA256']]){
+  assert.equal(current.ownedKSAdditionPins[compiler+path].sha256,audit[key],path);
+ }
+ assert.equal(current.ownedBuildClosure.packageLockSHA256,audit.packageLockSHA256);
+ assert.equal(current.ownedBuildClosure.terserVersion,'5.51.3');
+ assert.equal(lock.packages[''].dependencies.terser,current.ownedBuildClosure.terserVersion);
+ assert.equal(audit.packages['node_modules/terser'].version,current.ownedBuildClosure.terserVersion);
+ assert.deepEqual(Object.keys(audit.packages).sort(),Object.keys(lock.packages).filter(Boolean).sort());
+ for(const [path,pkg] of Object.entries(audit.packages)){
+  for(const key of ['version','resolved','integrity','license'])assert.equal(pkg[key],lock.packages[path][key],path+' '+key);
+ }
+});
+
 test('KS303 actual unchanged K05 consumer in the existing protected PAN view/panel/chart: source pairing, reversible session, native denials, layout and retirement',async t=>{
  const stage=async(name,fn)=>{let failure;await t.test(name,async()=>{try{await fn();}catch(error){failure=error;throw error;}});if(failure)throw failure;};
  for(const key of ['KS303_PAN549_SOURCE_ROOT','KS303_K05_SOURCE_ROOT','KS303_PLAYWRIGHT_MODULE','KS303_CHROMIUM_EXECUTABLE','KS303_CERTUTIL','KS303_BROWSER_EVIDENCE_DIR','TMPDIR'])assert.ok(process.env[key],'KS303_REQUIRED_REAL_INPUT_NOT_RUN: '+key);

@@ -4,6 +4,6 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "terser": "5.51.2"
+    "terser": "5.51.3"
   }
 }
